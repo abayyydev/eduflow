@@ -45,14 +45,17 @@ export async function GET(
   }
 
   // Authorization check
+  const isAdmin = user.role === "superadmin" || user.role === "admin";
   if (user.role === "lecturer") {
     if (version.ownerUserId !== user.userId) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
-  } else {
+  } else if (user.role === "student") {
     if (version.studentUserId !== user.userId) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+  } else if (!isAdmin) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const searchParams = request.nextUrl.searchParams;
@@ -60,6 +63,7 @@ export async function GET(
 
   let targetKey = version.fileObjectKey;
   let targetFilename = version.originalFilename || "submission_file.bin";
+  let targetMimeType = "application/octet-stream";
 
   // If a specific fileId is requested, lookup from submission_files
   if (fileId) {
@@ -68,6 +72,7 @@ export async function GET(
         .select({
           fileObjectKey: submissionFiles.fileObjectKey,
           originalFilename: submissionFiles.originalFilename,
+          mimeType: submissionFiles.mimeType,
         })
         .from(submissionFiles)
         .where(
@@ -81,6 +86,9 @@ export async function GET(
       if (subFile) {
         targetKey = subFile.fileObjectKey;
         targetFilename = subFile.originalFilename;
+        if (subFile.mimeType) {
+          targetMimeType = subFile.mimeType;
+        }
       }
     } catch {
       // Fallback to primary version file
@@ -93,18 +101,29 @@ export async function GET(
 
   try {
     const { buffer } = await readPrivateFile(targetKey);
+    const safeAsciiFilename =
+      targetFilename.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, '\\"') ||
+      "submission_file.bin";
+    const encodedFilename = encodeURIComponent(targetFilename);
+
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
       headers: {
-        "Content-Disposition": `attachment; filename="${encodeURIComponent(targetFilename)}"`,
-        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="${safeAsciiFilename}"; filename*=UTF-8''${encodedFilename}`,
+        "Content-Type": targetMimeType,
       },
     });
   } catch (err) {
     console.error("Read private file error:", err);
+    const isNotFound =
+      err instanceof Error && err.message.startsWith("FILE_NOT_FOUND");
     return NextResponse.json(
-      { error: "Gagal membaca file dari penyimpanan privat" },
-      { status: 500 }
+      {
+        error: isNotFound
+          ? "Berkas tidak ditemukan di penyimpanan server. Jika tugas ini diunggah sebelum pembaruan penyimpanan permanen, silakan minta mahasiswa mengunggah ulang berkasnya."
+          : "Gagal membaca file dari penyimpanan privat",
+      },
+      { status: isNotFound ? 404 : 500 }
     );
   }
 }

@@ -49,8 +49,13 @@ const updateAssignmentSchema = z.object({
 
 export async function getLecturerAssignments(classIdFilter?: string) {
   const lecturer = await requireLecturer();
+  const isAdmin = lecturer.role === "superadmin" || lecturer.role === "admin";
 
-  const whereClause = classIdFilter
+  const whereClause = isAdmin
+    ? classIdFilter
+      ? eq(assignments.classId, classIdFilter)
+      : undefined
+    : classIdFilter
     ? and(
         eq(courses.lecturerId, lecturer.userId),
         eq(assignments.classId, classIdFilter)
@@ -129,10 +134,11 @@ export async function getAssignmentDetail(assignmentId: string) {
 
 export async function getAssignmentSubmissionsList(assignmentId: string) {
   const lecturer = await requireLecturer();
+  const isAdmin = lecturer.role === "superadmin" || lecturer.role === "admin";
 
   // Verify ownership
   const assignment = await getAssignmentDetail(assignmentId);
-  if (!assignment || assignment.ownerUserId !== lecturer.userId) {
+  if (!assignment || (!isAdmin && assignment.ownerUserId !== lecturer.userId)) {
     throw new Error("FORBIDDEN_NOT_OWNER");
   }
 
@@ -556,9 +562,12 @@ export async function gradeSubmission(
     .where(eq(submissions.id, submissionId))
     .limit(1);
 
-  if (!sub || sub.ownerUserId !== lecturer.userId) {
+  if (!sub || (lecturer.role === "lecturer" && sub.ownerUserId !== lecturer.userId)) {
     return { error: "Submission tidak ditemukan atau bukan wewenang Anda" };
   }
+
+  const graderLecturerId =
+    lecturer.role === "lecturer" ? lecturer.userId : sub.ownerUserId;
 
   const maxScoreNum = parseFloat(sub.maxScore);
 
@@ -582,7 +591,7 @@ export async function gradeSubmission(
       score: scoreFormatted,
       feedback: feedback?.trim() || null,
       status: newStatus,
-      gradedBy: lecturer.userId,
+      gradedBy: graderLecturerId,
       gradedAt: new Date(),
     })
     .where(eq(submissions.id, submissionId));
@@ -606,7 +615,7 @@ export async function gradeSubmission(
         .set({
           score: scoreFormatted,
           feedback: feedback?.trim() || null,
-          gradedBy: lecturer.userId,
+          gradedBy: graderLecturerId,
           gradedAt: new Date(),
         })
         .where(eq(grades.id, existingGrade.id));
@@ -617,7 +626,7 @@ export async function gradeSubmission(
         studentId: sub.studentUserId,
         score: scoreFormatted,
         feedback: feedback?.trim() || null,
-        gradedBy: lecturer.userId,
+        gradedBy: graderLecturerId,
         gradedAt: new Date(),
       });
     }
